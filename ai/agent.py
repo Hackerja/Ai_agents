@@ -17,6 +17,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from Xtras.memory import save_memory, load_memory
 import json
 import sys
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from langgraph.types import interrupt, Command
 
