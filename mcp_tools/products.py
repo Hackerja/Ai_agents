@@ -17,9 +17,13 @@ async def query_product(product_id:int) -> dict:
 
       dont query any other column
       """
-      product_id = int(product_id)
-      result = await productservices.query_product(product_id)
-      return result
+      try:
+            product_id = int(product_id)
+            result = await productservices.query_product(product_id)
+            return result
+
+      except ValueError:
+                 return "i could not find info with the order id"
 
 
 # Inside mcp_tools/mcp_tool_interferace.py

@@ -2,6 +2,7 @@
 from mcp_services.order_services import orderservices
 from repository.order_repo import repository
 from mcp.server.fastmcp import FastMCP
+import os
 
 mcp = FastMCP(name='mcp server')
 
@@ -16,9 +17,13 @@ async def get_order(order_id: int) -> dict:
     
     
       """
-      order_id = int(order_id)
-      order = await order_service.get_order(order_id)
-      return order
+      try:
+            order_id = int(order_id)
+            order = await order_service.get_order(order_id)
+            return order
+
+      except ValueError:
+           return "i could not find info with the order id"
 
 
 
@@ -40,9 +45,12 @@ async def cancel_order(order_id: int) -> bool:
      False if not"""
      order_id = int(order_id)
 
+     try:
+      order = await order_service.cancel_order(order_id)
+      return order
 
-     order = await order_service.cancel_order(order_id)
-     return order
+     except ValueError:
+                return "i could not find info with the order id"
 
 
 if __name__ == "__main__":

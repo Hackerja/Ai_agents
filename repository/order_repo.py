@@ -26,19 +26,16 @@ class repository:
 
 
     async def cancel_order(self, order_id: int):
-        try:
             result = await self.session.execute(
                 update(CustomerOrder)
                 .where(CustomerOrder.id == order_id)
                 .values(status="cancelled")
             )
-        except Exception as e:
-            raise type(e)(f"failed database query cause of{e}") from e
 
 
 
-        await self.session.commit()
-        return result.rowcount > 0
+            await self.session.commit()
+            return result.rowcount > 0
 
 
     

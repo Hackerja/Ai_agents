@@ -17,6 +17,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from Xtras.memory import save_memory, load_memory
 import json
 import sys
+from langgraph.types import RetryPolicy
 
 from langgraph.types import interrupt, Command
 
@@ -122,7 +123,7 @@ class mcp_server:
                      
        graph = StateGraph(MessagesState)
        graph.add_node('llm_bot', llm_bot)
-       graph.add_node("tools", ToolNode(tools))
+       graph.add_node("tools", ToolNode(tools, handle_tool_errors=False), retry_policy=RetryPolicy(max_attempts=3, initial_interval=1.0))
        graph.add_edge(START, 'llm_bot')
        graph.add_conditional_edges("llm_bot", tools_condition)
        graph.add_edge("tools", "llm_bot")
@@ -131,17 +132,19 @@ class mcp_server:
 
     async def run(self, state: workstate):
         print('running subgrpah')
+        try:
+            result = await self.agent.ainvoke(
+                {
+                            "messages": [SystemMessage(content=self.system_prompt),
+                                        HumanMessage(content=state['instructions'])]
+                        }
 
-        result = await self.agent.ainvoke(
-            {
-                        "messages": [SystemMessage(content=self.system_prompt),
-                                     HumanMessage(content=state['instructions'])]
-                    }
-
-        )
-        
-        return {"results": [result["messages"][-1].content]}
-
+            )
+           
+            return {"results": [result["messages"][-1].content]}
+        except Exception as e:
+            print(state)
+            return {"results": f"servicve unavilable{type(e).__name__}"}
 
 
 class orchestrate:
@@ -211,7 +214,7 @@ class orchestrate:
                     return data
 
                 print('reached tasks return')
-                data = {"next_route": [{'route': task.route, "instructions": task.instructions}] for task in plan.tasks}
+                data = {"next_route": [{'route': task.route, "instructions": task.instructions} for task in plan.tasks]}
                 return data
                 #print(data)
                 
@@ -228,7 +231,7 @@ class orchestrate:
                 combined = "\n\n---\n\n".join(state["results"])
                 response = await self.base_model.ainvoke([
                     SystemMessage(content="Combine these sub-agent outputs into one clean, cohesive reply."),
-                    HumanMessage(content=f"User Query: {state["messages"][-1].content}\n\nSub-agent Outputs:\n{combined}"),
+                    HumanMessage(content=f"User Query: {state["results"][-1].content}\n\nSub-agent Outputs:\n{combined}"),
                 ])
                 return {"messages": [AIMessage(content=response.content)],
                      "final_answer": response.content}
