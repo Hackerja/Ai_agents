@@ -18,6 +18,8 @@ from Xtras.memory import save_memory, load_memory
 import json
 import sys
 from dotenv import load_dotenv
+from langchain_core.prompts import PromptTemplate
+from langgraph.errors import GraphRecursionError
 
 load_dotenv()
 
@@ -36,6 +38,11 @@ class AgentState(TypedDict):
     results: Annotated[list, clearable_list]
 
 
+class harnessState(TypedDict):
+     response: str
+
+
+
 require_permm_tools = ['cancel_order']
 
 class ParentState(TypedDict):
@@ -43,9 +50,112 @@ class ParentState(TypedDict):
     results: Annotated[list[str], clearable_list]
     next_route: list[dict]
     final_answer: str
+    tool_called: str
+    pass_or_fail: str
 
 class workstate(TypedDict):
     instructions: str
+
+
+
+class Harness():
+    def __init__(self):
+        self.base_model = ChatGroq(model="openai/gpt-oss-120b")
+
+
+
+
+
+
+    async def harness(self, state: ParentState):
+        print(state)
+        print('enter into harness')
+
+         
+
+
+
+        '''prompt = PromptTemplate.from_template(
+        "Check if the following JSON schema is valid and that both 'instruction' and 'route' are not empty: {schema}\n"
+        "If yes, reply with only the exact word: pass\n"
+        "Otherwise, reply with only the exact word: fail\n"
+        "Do not include punctuation, dots, or any other text."
+    )
+    
+        promptt = await prompt.ainvoke({'schema': state['next_route']})
+        response = await self.base_model.ainvoke(promptt)
+    
+        # Extract text content (handles both ChatModels and standard LLMs) and normalize
+        raw_text = response.content if hasattr(response, 'content') else str(response)
+        result = raw_text.strip().lower()'''
+
+        next_route = state.get('next_route')
+        valid_structure = (
+            'tool_called' in state
+            and isinstance(next_route, list)
+            and all(
+                isinstance(task, dict)
+                and set(task) == {'route', 'instructions'}
+                for task in next_route
+            )
+        )
+        result = 'pass' if valid_structure else 'fail'
+
+        if result == 'pass':
+             print('node passed returing to dispatch')
+             return {'pass_or_fail': result}
+        else:
+             print('node failed returning to router again')
+             return {'pass_or_fail': result}
+             
+             
+
+
+    def decider(self, state: ParentState):
+        if state['pass_or_fail'] == 'fail':
+            print('routing again.....')
+            return Command(
+            goto=state['tool_called'],
+            update={'messages': [SystemMessage(content='try again previous query there was an error in your schema')]}
+        )
+        else:
+             
+            print('dispatching....')
+            return Command(
+            goto=[
+                Send(task['route'], {"instructions": task['instructions']})
+                for task in state['next_route']
+            ]
+        )
+        
+
+
+        
+
+         
+         
+         
+         
+
+
+     
+
+    async def query_analyizer(self, query: str):
+        prompt_in_points = await self.base_model.ainvoke(
+            f"""Analyze the query and create concise steps to address it.
+    Example:
+    Query: hey whats up and tell me my order status and tell me a joke
+    Steps:
+    1. Greet the user.
+    2. Look up the order status.
+    3. Tell the user a joke.
+
+    Query: {query}"""
+        )
+
+        return prompt_in_points
+
+
    
 
 
@@ -138,16 +248,18 @@ class mcp_server:
         result = await self.agent.ainvoke(
             {
                         "messages": [SystemMessage(content=self.system_prompt),
-                                     HumanMessage(content=state['instructions'])]
-                    }
-
-        )
+                                     HumanMessage(content=state['instructions'])
+                                     ] },
+                                                  
+                                     config= {'recursion_limit': 6}
+                                     )
+                    
         
         return {"results": [result["messages"][-1].content]}
 
 
 
-class orchestrate:
+class orchestrate(Harness):
     def __init__(self):
         self.base_model = ChatGroq(model="openai/gpt-oss-120b")
         self.structured_model = self.base_model.with_structured_output(routingplan, method='json_mode')
@@ -195,28 +307,31 @@ class orchestrate:
 
 
         async def route_query(state: ParentState):
-                print('routing query........')
+                print('entry into router')
+                
+                tool = 'router'
         
                 plan = await self.structured_model.ainvoke([
                     SystemMessage(content= "You are a query router. Do NOT answer the user's question. "
-                        "Classify the latest user message (using conversation history for context) into subtasks "
+                        "Classify the latest user message (using conversation history for context) into subtasks"
                         "and respond ONLY with a valid JSON object matching this exact schema: "
-                        '{"tasks": [{"route": "product_query" | "order_query" | "general_chat", "target_file": null, "instructions": "..."'),
-                    *state['messages']
+                        '{"tasks": [{"route": "product_query" | "order_query" | "general_chat", "target_file": null, "instructions": "..."'),*state['messages']
                     
                     ])
                 print('schema done')
                 #print(plan)
                 if not plan.tasks:
-                    data = {"tasks": [{"route": "general_chat", "instructions": state["messages"][-1].content}]}
+                    data = {"tasks": [{"route": "general_chat","tool_called": tool ,"instructions": state["messages"][-1].content}]}
                 
                     print('reached general chat')
                     return data
 
                 print('reached tasks return')
-                data = {"next_route": [{'route': task.route, "instructions": task.instructions}] for task in plan.tasks}
+                data = {"next_route": [{'route': task.route, "instructions": task.instructions} for task in plan.tasks], 'tool_called': tool}
                 return data
                 #print(data)
+                
+              
                 
                
             
@@ -238,11 +353,12 @@ class orchestrate:
 
 
         
-
+        '''
         async  def dispatch_tasks(state: ParentState):
+             print('dispatching tasks')
              return [
                   Send(task['route'], {"instructions": task["instructions"]})  for task in state["next_route"]
-             ]
+             ]'''
              
 
         builder = StateGraph(ParentState)
@@ -251,20 +367,26 @@ class orchestrate:
         builder.add_node('general_chat', general_chat_node)
         builder.add_node("synthesize", synthesize_node)
         builder.add_node('router', route_query)
+        builder.add_node('harness', self.harness)
+        builder.add_node('decider', self.decider)
 
 
         builder.add_edge(START, "router")
 
 
+
+
+        '''
         builder.add_conditional_edges(
-            "router",
+            "decider",
             dispatch_tasks,
             ['product_query', "order_query", "general_chat"]
 
-        )
-
+        )'''
 
         # Every worker node feeds into 'synthesize' before ending
+        builder.add_edge('harness', 'decider')
+        builder.add_edge('router', 'harness')
         builder.add_edge("order_query", "synthesize")
         builder.add_edge("product_query", "synthesize")
         builder.add_edge("general_chat", "synthesize")
@@ -282,7 +404,7 @@ class orchestrate:
             raise RuntimeError("Call 'await orchestrator.setup()' before calling 'ask()'.")
 
         tid = str(thread_id)
-        config = {"configurable": {"thread_id": thread_id}}
+        config = {"configurable": {"thread_id": thread_id, 'recursion_limit': 6}}
 
 
 
@@ -305,17 +427,21 @@ class orchestrate:
 
              
                       
+        try:
+            final_state = await asyncio.wait_for(self.graph.ainvoke(
+                {"messages": input_message, "results": None, "final_answer": None}, config=config
+            ), timeout=25)
 
-        final_state = await self.graph.ainvoke(
-            {"messages": input_message, "results": None, "final_answer": None}, config=config
-        )
-
-        if final_state.get("__interrupt__"):
-            return {
-                'approval': "pending",
-                'data' : final_state["__interrupt__"][0].value
-            }
-
+            if final_state.get("__interrupt__"):
+                return {
+                    'approval': "pending",
+                    'data' : final_state["__interrupt__"][0].value
+                }
+        except GraphRecursionError:
+            return "I hit my step limit trying to gather everything for this request. Could you ask a more specific question?"
+        except asyncio.TimeoutError:
+            return "Our system took too long to respond. Please try again in a moment."
+        
 
         print(final_state['results'])
         answer = final_state["final_answer"]
@@ -354,6 +480,15 @@ class orchestrate:
     
         
 
+
+
+
+
+    
+         
+         
+         
+        
 
        
 '''        
